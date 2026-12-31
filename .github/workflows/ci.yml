@@ -1,0 +1,43 @@
+name: CI
+
+# Builds the xcframework from source and tests the package against it, on every push and pull request.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      TINYASR_LOCAL_BINARY: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Rust build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            build/tinyasr/target
+          key: tinyasr-${{ runner.os }}-${{ hashFiles('scripts/build-xcframework.sh') }}
+
+      - name: Build CTinyASR.xcframework
+        run: scripts/build-xcframework.sh
+
+      - name: Test on macOS
+        run: swift test
+
+      - name: Build for iOS
+        run: |
+          xcodebuild build -scheme TinyASR -destination 'generic/platform=iOS' -skipPackagePluginValidation | tail -5
+          xcodebuild build -scheme TinyASR -destination 'generic/platform=iOS Simulator' -skipPackagePluginValidation | tail -5
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CTinyASR.xcframework
+          path: |
+            build/CTinyASR.xcframework.zip
+            build/CTinyASR.xcframework.zip.sha256

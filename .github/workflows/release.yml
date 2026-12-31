@@ -1,0 +1,65 @@
+name: Release
+
+# Run from the Actions tab: builds the xcframework, tests it, attaches it to a GitHub release and points Package.swift
+# at it (one commit on this branch, tagged with the version). Apps then add this repository as a Swift package.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Package version tag, e.g. 0.1.0"
+        required: true
+      tinyasr_commit:
+        description: "dkaraush/tinyasr commit to build"
+        required: true
+        default: c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the version
+        run: |
+          [[ "${{ inputs.version }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must look like 1.2.3"; exit 1; }
+          git fetch --tags
+          ! git rev-parse -q --verify "refs/tags/${{ inputs.version }}" || { echo "tag ${{ inputs.version }} exists"; exit 1; }
+
+      - name: Build CTinyASR.xcframework
+        env:
+          TINYASR_COMMIT: ${{ inputs.tinyasr_commit }}
+        run: scripts/build-xcframework.sh
+
+      - name: Test against the new build
+        env:
+          TINYASR_LOCAL_BINARY: "1"
+        run: |
+          swift test
+          xcodebuild build -scheme TinyASR -destination 'generic/platform=iOS' -skipPackagePluginValidation | tail -5
+
+      - name: Point Package.swift at the release
+        run: |
+          VERSION="${{ inputs.version }}"
+          URL="https://github.com/${{ github.repository }}/releases/download/$VERSION/CTinyASR.xcframework.zip"
+          CHECKSUM="$(cat build/CTinyASR.xcframework.zip.sha256)"
+          sed -i '' -E "s#^let release: \(url: String, checksum: String\)\? = .*#let release: (url: String, checksum: String)? = (\"$URL\", \"$CHECKSUM\")#" Package.swift
+          grep -q "$CHECKSUM" Package.swift
+          echo "TINYASR_COMMIT=${{ inputs.tinyasr_commit }}" > TINYASR_VERSION
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Package.swift TINYASR_VERSION
+          git commit -m "chore(release): $VERSION"
+          git tag "$VERSION"
+          git push origin "HEAD:${{ github.ref_name }}" "$VERSION"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ inputs.version }}" build/CTinyASR.xcframework.zip \
+            --title "TinyASR ${{ inputs.version }}" \
+            --notes "Built from dkaraush/tinyasr@${{ inputs.tinyasr_commit }}. Checksum: $(cat build/CTinyASR.xcframework.zip.sha256)"
